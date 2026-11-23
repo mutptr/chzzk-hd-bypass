@@ -29,7 +29,7 @@ const RUNTIME_SCRIPT: &str = include_str!("runtime.js");
 
 static SHARED_MODULE_IMPORTS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?-u)(\bfrom\s*|\bimport\s*(?:\(\s*)?)(["'`])\./((?:rolldown-runtime|vendor|common-vendor|player-vendor|date-vendor)-[[:alnum:]_-]+\.js)(["'`])"#,
+        r#"(?-u)(\bfrom\s*|\bimport\s*(?:\(\s*)?)(["'`])\./((?:rolldown-runtime|common-vendor|date-vendor)-[[:alnum:]_-]+\.js)(["'`])"#,
     )
     .expect("shared module import regex should compile")
 });
@@ -116,6 +116,21 @@ static PLAYER_PATCHES: LazyLock<[Patch; 10]> = LazyLock::new(|| {
     })
 });
 
+// player-vendor stays proxy-relative (see SHARED_MODULE_IMPORTS), so the live player
+// bundle graph loads one patched copy from the proxy.
+static PLAYER_VENDOR_PATCHES: LazyLock<[Patch; 1]> = LazyLock::new(|| {
+    [Patch {
+        name: "live_pause_resume",
+        // MediaProvider._attachPlayer pause handler: only move forward to the live
+        // edge, never rewind to seekable.end after the warm-up pause.
+        pattern: Regex::new(
+            r#"(?-u)(\.seekable;if\([[:alnum:]_$]+\?\.length>0\)\{var [[:alnum:]_$]+=[[:alnum:]_$]+\.end\([[:alnum:]_$]+\.length-1\);isFinite\()([[:alnum:]_$]+)(\)&&)(\()([[:alnum:]_$]+)(\.currentTime=)([[:alnum:]_$]+)(\))"#,
+        )
+        .expect("player vendor patch regex should compile"),
+        replacement: "${1}${2}${3}${2}>${5}.currentTime&&(${5}${6}${7}${8}",
+    }]
+});
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -178,7 +193,8 @@ async fn chzzk(
     }
 
     let url = format!("{UPSTREAM_PREFIX}{player_link}");
-    let should_patch = player_link.starts_with("index-");
+    let should_patch =
+        player_link.starts_with("index-") || player_link.starts_with("player-vendor-");
     tracing::debug!(%player_link, should_patch, "fetching from upstream");
 
     let req = state.client.get(&url);
@@ -240,7 +256,9 @@ fn rewrite_shared_module_imports(body: Bytes) -> Bytes {
         return body;
     };
 
-    // 클립 편집기 등의 index 역참조는 패치 서버에 남기고 공통 모듈 URL만 통일
+    // vendor·player-vendor 는 패치 서버 상대 경로로 남겨 플레이어 번들 그래프가
+    // 패치된 player-vendor 한 인스턴스만 쓰도록 하고, 나머지 공통 모듈만 업스트림
+    // 절대 URL 로 통일해 중복 인스턴스를 막는다.
     match SHARED_MODULE_IMPORTS.replace_all(text, |caps: &regex::Captures| {
         format!(
             "{}{}{UPSTREAM_PREFIX}{}{}",
@@ -258,9 +276,15 @@ fn patch_player_bundle(player_link: &str, body: Bytes) -> Bytes {
         return body;
     };
 
+    let patches: &[Patch] = if player_link.starts_with("player-vendor-") {
+        PLAYER_VENDOR_PATCHES.as_slice()
+    } else {
+        PLAYER_PATCHES.as_slice()
+    };
+
     let mut patched = Cow::Borrowed(text);
-    let mut counts = Vec::with_capacity(PLAYER_PATCHES.len());
-    for patch in PLAYER_PATCHES.iter() {
+    let mut counts = Vec::with_capacity(patches.len());
+    for patch in patches.iter() {
         let mut count = 0u32;
         let replaced = patch
             .pattern
@@ -281,7 +305,9 @@ fn patch_player_bundle(player_link: &str, body: Bytes) -> Bytes {
 
     tracing::info!(%player_link, counts = counts.join(" "), "applied patches");
     let mut patched = patched.into_owned();
-    patched.push_str(RUNTIME_SCRIPT);
+    if player_link.starts_with("index-") {
+        patched.push_str(RUNTIME_SCRIPT);
+    }
     patched.into()
 }
 
@@ -308,13 +334,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_imports_use_upstream_for_static_and_dynamic_loading() {
+    fn shared_imports_keep_player_modules_on_proxy_and_upstream_the_rest() {
         let source = r#"import{s as e}from"./rolldown-runtime-CJJwijRH.js";
 import { x } from './common-vendor-pcHQV1G2.js';
 import "./player-vendor-BYg0wCyN.js";
 import(`./vendor-DQYi7KBW.js`);
 import ( './date-vendor-DhkCJ9xZ.js' );"#;
-        let expected = source.replace("./", UPSTREAM_PREFIX);
+        let expected = format!(
+            r#"import{{s as e}}from"{UPSTREAM_PREFIX}rolldown-runtime-CJJwijRH.js";
+import {{ x }} from '{UPSTREAM_PREFIX}common-vendor-pcHQV1G2.js';
+import "./player-vendor-BYg0wCyN.js";
+import(`./vendor-DQYi7KBW.js`);
+import ( '{UPSTREAM_PREFIX}date-vendor-DhkCJ9xZ.js' );"#
+        );
         let rewritten = rewrite_shared_module_imports(Bytes::from_static(source.as_bytes()));
 
         assert_eq!(rewritten.as_ref(), expected.as_bytes());
@@ -332,20 +364,5 @@ import(`./vendor-${version}.js`);"#;
         let body = Bytes::from_static(source.as_bytes());
 
         assert_eq!(rewrite_shared_module_imports(body.clone()), body);
-    }
-
-    #[test]
-    fn lazy_chunk_shares_vendor_url_with_index_and_keeps_index_reference() {
-        let index = rewrite_shared_module_imports(Bytes::from_static(
-            br#"import{x}from"./vendor-DQYi7KBW.js";import(`./clipEditor-mBXHumwk.js`);"#,
-        ));
-        let editor = rewrite_shared_module_imports(Bytes::from_static(
-            br#"import{x}from"./vendor-DQYi7KBW.js";import{y}from"./index-C4sif-4p.js";"#,
-        ));
-        let vendor_import = format!("import{{x}}from\"{UPSTREAM_PREFIX}vendor-DQYi7KBW.js\";");
-
-        assert!(index.starts_with(vendor_import.as_bytes()));
-        assert!(editor.starts_with(vendor_import.as_bytes()));
-        assert!(editor.ends_with(br#"import{y}from"./index-C4sif-4p.js";"#));
     }
 }
