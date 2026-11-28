@@ -113,14 +113,6 @@
     set_seeking(false);
   };
 
-  const get_vue_constructor = () => {
-    let vue = document.querySelector(".pzp-pc")?.__vue__;
-    while (vue != null && !Object.hasOwn(vue, "$mount")) {
-      vue = Object.getPrototypeOf(vue);
-    }
-    return vue?.constructor;
-  };
-
   const mount_go_live_button = () => {
     if (!document.getElementById("live_player_layout")) return;
 
@@ -128,7 +120,7 @@
     const playButton = pzp?.querySelector(".pzp-pc__playback-switch");
     if (!playButton || pzp.querySelector(".chzzk-go-live")) return;
 
-    const Vue = get_vue_constructor();
+    const Vue = window.__chzzkVue;
     if (!Vue) return;
 
     try {

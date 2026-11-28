@@ -118,17 +118,29 @@ static PLAYER_PATCHES: LazyLock<[Patch; 10]> = LazyLock::new(|| {
 
 // player-vendor stays proxy-relative (see SHARED_MODULE_IMPORTS), so the live player
 // bundle graph loads one patched copy from the proxy.
-static PLAYER_VENDOR_PATCHES: LazyLock<[Patch; 1]> = LazyLock::new(|| {
-    [Patch {
-        name: "live_pause_resume",
-        // MediaProvider._attachPlayer pause handler: only move forward to the live
-        // edge, never rewind to seekable.end after the warm-up pause.
-        pattern: Regex::new(
-            r#"(?-u)(\.seekable;if\([[:alnum:]_$]+\?\.length>0\)\{var [[:alnum:]_$]+=[[:alnum:]_$]+\.end\([[:alnum:]_$]+\.length-1\);isFinite\()([[:alnum:]_$]+)(\)&&)(\()([[:alnum:]_$]+)(\.currentTime=)([[:alnum:]_$]+)(\))"#,
-        )
-        .expect("player vendor patch regex should compile"),
-        replacement: "${1}${2}${3}${2}>${5}.currentTime&&(${5}${6}${7}${8}",
-    }]
+static PLAYER_VENDOR_PATCHES: LazyLock<[Patch; 2]> = LazyLock::new(|| {
+    [
+        Patch {
+            name: "live_pause_resume",
+            // MediaProvider._attachPlayer pause handler: only move forward to the live
+            // edge, never rewind to seekable.end after the warm-up pause.
+            pattern: Regex::new(
+                r#"(?-u)(\.seekable;if\([[:alnum:]_$]+\?\.length>0\)\{var [[:alnum:]_$]+=[[:alnum:]_$]+\.end\([[:alnum:]_$]+\.length-1\);isFinite\()([[:alnum:]_$]+)(\)&&)(\()([[:alnum:]_$]+)(\.currentTime=)([[:alnum:]_$]+)(\))"#,
+            )
+            .expect("player vendor patch regex should compile"),
+            replacement: "${1}${2}${3}${2}>${5}.currentTime&&(${5}${6}${7}${8}",
+        },
+        Patch {
+            name: "expose_vue",
+            // hardenVueInstanceRef deletes $el.__vue__, so runtime.js needs the player's
+            // Vue constructor (with its registered pzp components) exposed directly.
+            pattern: Regex::new(
+                r#"(?-u)([[:alnum:]_$]+)(\.default\.use\([[:alnum:]_$]+\.hardenVueInstanceRef\))"#,
+            )
+            .expect("player vendor patch regex should compile"),
+            replacement: "window.__chzzkVue=${1}.default,${1}${2}",
+        },
+    ]
 });
 
 #[tokio::main]
