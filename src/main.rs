@@ -190,7 +190,7 @@ async fn chzzk(
 
     if !player_link.ends_with(".js") {
         tracing::warn!(%player_link, "rejecting invalid player link");
-        return Ok((StatusCode::BAD_REQUEST, "invalid player link").into_response());
+        return Ok((StatusCode::BAD_REQUEST, "Invalid player link").into_response());
     }
 
     let cached = if bypass_cache {
@@ -328,7 +328,7 @@ struct AppError(anyhow::Error);
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         tracing::error!("{:?}", self.0);
-        (StatusCode::INTERNAL_SERVER_ERROR, "internal server error").into_response()
+        (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()
     }
 }
 
