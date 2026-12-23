@@ -1,0 +1,20 @@
+{
+  "request": [
+    {
+      "enable": true,
+      "name": "chzzk",
+      "ruleType": "redirect",
+      "isFunction": false,
+      "code": "",
+      "group": "chzzk",
+      "to": "https://chzzk.cinderace.cc/index-$1.js",
+      "condition": {
+        "regex": "^https://ssl\\.pstatic\\.net/static/nng/glive/resource/p/static/js/index-([^/]+)\\.js$",
+        "resourceTypes": ["script"]
+      }
+    }
+  ],
+  "sendHeader": [],
+  "receiveHeader": [],
+  "receiveBody": []
+}
